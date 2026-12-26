@@ -131,7 +131,11 @@ test("history ignores non-completed workouts and returns RIR-aware metrics", () 
   const result = exerciseHistory(
     state([
       workout({ exercises: [completedExercise] }),
-      workout({ id: "discarded", status: "discarded", exercises: [exercise()] }),
+      workout({
+        id: "discarded",
+        status: "discarded",
+        exercises: [exercise()],
+      }),
     ]),
     "squat",
   )[0];
@@ -202,7 +206,10 @@ test("template prescriptions add one rep to each globally successful set", () =>
     [11, 11, 12],
   );
   assert.equal(started.exercises[0]?.prescription?.kind, "progress");
-  assert.equal(started.exercises[0]?.prescription?.sourceWorkoutId, "workout-1");
+  assert.equal(
+    started.exercises[0]?.prescription?.sourceWorkoutId,
+    "workout-1",
+  );
 });
 
 test("maxing the range resets reps and suggests five percent more weight", () => {
@@ -232,7 +239,15 @@ test("the newest invalid attempt forces template fallback instead of stale histo
     id: "older",
     startedAt: 1_000,
     endedAt: 61_000,
-    exercises: [exercise({ sets: [set({ id: "a", actualReps: 10 }), set({ id: "b", actualReps: 10 }), set({ id: "c", actualReps: 10 })] })],
+    exercises: [
+      exercise({
+        sets: [
+          set({ id: "a", actualReps: 10 }),
+          set({ id: "b", actualReps: 10 }),
+          set({ id: "c", actualReps: 10 }),
+        ],
+      }),
+    ],
   });
   const latest = workout({
     id: "latest",
@@ -272,7 +287,11 @@ test("mixed weights, missing RIR, and changed goals cannot drive a prescription"
       ],
     }),
     exercise({
-      sets: [set({ id: "a" }), set({ id: "b" }), set({ id: "c", actualRir: null })],
+      sets: [
+        set({ id: "a" }),
+        set({ id: "b" }),
+        set({ id: "c", actualRir: null }),
+      ],
     }),
     exercise({
       sets: [
@@ -429,7 +448,9 @@ test("double progression reduces only after repeated high-effort misses", () => 
 
 test("missing RIR produces no automatic progression decision", () => {
   const result = progressionRecommendation(
-    exercise({ sets: [set(), set({ id: "b" }), set({ id: "c", actualRir: null })] }),
+    exercise({
+      sets: [set(), set({ id: "b" }), set({ id: "c", actualRir: null })],
+    }),
   );
   assert.equal(result.kind, "insufficient");
   assert.equal(result.nextWeight, null);
@@ -619,8 +640,14 @@ test("version two state migrates prescriptions and removes fixed increments", ()
   assert.equal(migrated.schemaVersion, 3);
   assert.equal(migrated.workouts[0]?.exercises[0]?.sets[0]?.prescribedReps, 11);
   assert.equal(migrated.workouts[0]?.exercises[0]?.prescription, null);
-  assert.equal("incrementKg" in (migrated.templates[0]?.exercises[0] ?? {}), false);
-  assert.equal("incrementKg" in (migrated.workouts[0]?.exercises[0] ?? {}), false);
+  assert.equal(
+    "incrementKg" in (migrated.templates[0]?.exercises[0] ?? {}),
+    false,
+  );
+  assert.equal(
+    "incrementKg" in (migrated.workouts[0]?.exercises[0] ?? {}),
+    false,
+  );
 });
 
 test("version two JSON backups import through the migration", () => {
@@ -656,12 +683,15 @@ test("loading current state adds newer preferences", () => {
     preferences: { defaultRestSeconds: 120, installHintDismissed: false },
   };
 
-  assert.deepEqual(loadCurrentState(currentWithoutSoundPreference).preferences, {
-    defaultRestSeconds: 120,
-    restTimerSoundEnabled: true,
-    preventScreenLock: true,
-    installHintDismissed: false,
-  });
+  assert.deepEqual(
+    loadCurrentState(currentWithoutSoundPreference).preferences,
+    {
+      defaultRestSeconds: 120,
+      restTimerSoundEnabled: true,
+      preventScreenLock: true,
+      installHintDismissed: false,
+    },
+  );
 });
 
 test("loading current state clamps targets and logged effort to the 2+ ceiling", () => {
@@ -723,4 +753,68 @@ test("backup import rejects malformed files", () => {
       ),
     /incomplete or damaged/,
   );
+});
+
+import { machine, phase } from "../lib/training";
+import { records, revise, signal, volume } from "../lib/analytics";
+
+const rack = {
+  id: "squat",
+  name: "Back Squat",
+  normalizedName: "back squat",
+  createdAt: 1,
+  equipment: "20, 40, 50, 60",
+};
+test("machine steps, custom lists, limits and prescription rounding", () => {
+  assert.equal(machine(41, rack), 40);
+  assert.equal(machine(40, rack, 1), 50);
+  assert.equal(machine(60, rack, 1), 60);
+  assert.equal(machine(41, { ...rack, equipment: "2.5" }, -1), 40);
+  const data = state([
+    workout({
+      exercises: [
+        exercise({
+          sets: ["a", "b", "c"].map((id) => set({ id, actualReps: 12 })),
+        }),
+      ],
+    }),
+  ]);
+  data.exercises = [rack];
+  const planned = startTemplateWorkout(template(), data);
+  assert.equal(planned.exercises[0].sets[0].prescribedWeight, 60);
+  assert.match(planned.exercises[0].prescription!.title, /60/);
+});
+test("training block applies a lighter week and retains active tools after backup", () => {
+  const data = state();
+  data.preferences.block = { start: "2026-02-01", weeks: "3,D" };
+  const now = +new Date(2026, 1, 9);
+  assert.equal(phase(data, now)?.deload, true);
+  const w = startTemplateWorkout(template(), data, now);
+  assert.equal(w.exercises[0].sets.length, 2);
+  assert.equal(w.exercises[0].sets[0].prescribedWeight, 42.5);
+  w.exercises[0].warmups = [{ weight: 20, reps: 5, done: true }];
+  data.workouts = [w];
+  assert.deepEqual(parseAppStateBackup(exportJson(data)).workouts[0], w);
+  assert.equal(phase(data, +new Date(2026, 1, 18)), undefined);
+});
+test("correcting history updates volume, strength signals and records", () => {
+  const data = state(
+    [1, 2, 3, 4].map((n) =>
+      workout({ id: String(n), endedAt: 61000 + n, exercises: [exercise()] }),
+    ),
+  );
+  assert.match(signal(data, "squat"), /plateau/);
+  const edited = structuredClone(data.workouts[3]);
+  edited.exercises[0].sets[0].actualWeight = 75;
+  const next = revise(data, edited);
+  assert.equal(volume(edited), 1575);
+  assert.match(records(next, edited)[0], /75 kg/);
+  assert.equal(signal(next, "squat"), "");
+  assert.equal(volume(data.workouts[3]), 1350);
+});
+test("damaged workout data cannot replace a backup", () => {
+  const data = state([workout({ exercises: [exercise()] })]);
+  const broken = JSON.parse(exportJson(data));
+  broken.workouts[0].exercises[0].sets[0].actualReps = "broken";
+  assert.throws(() => parseAppStateBackup(JSON.stringify(broken)), /damaged/);
 });

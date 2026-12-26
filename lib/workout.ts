@@ -1,14 +1,13 @@
+import { machine, phase } from "./training";
 export type WorkoutStatus = "active" | "completed" | "discarded";
 export type ProgressionKind = "increase" | "hold" | "reduce" | "insufficient";
 export type PrescriptionKind =
-  | "baseline"
-  | "progress"
-  | "hold"
-  | "increase"
-  | "reduce"
-  | "bodyweight";
+  "baseline" | "progress" | "hold" | "increase" | "reduce" | "bodyweight";
 
 export interface Exercise {
+  muscle?: string;
+  note?: string;
+  equipment?: string;
   id: string;
   name: string;
   normalizedName: string;
@@ -36,6 +35,7 @@ export interface WorkoutTemplate {
 }
 
 export interface WorkoutSet {
+  blockTarget?: number;
   id: string;
   prescribedRepMin: number;
   prescribedRepMax: number;
@@ -66,6 +66,8 @@ export interface WorkoutPrescription {
 }
 
 export interface WorkoutExercise {
+  partner?: string;
+  warmups?: { weight: number; reps: number; done: boolean }[];
   id: string;
   exerciseId: string;
   name: string;
@@ -78,6 +80,7 @@ export interface WorkoutExercise {
 }
 
 export interface WorkoutSession {
+  deload?: boolean;
   id: string;
   name: string;
   sourceTemplateId: string | null;
@@ -92,6 +95,11 @@ export interface WorkoutSession {
 }
 
 export interface Preferences {
+  targets?: Record<string, number>;
+  block?: { start: string; weeks: string };
+  backupAt?: number;
+  goal?: number;
+  haptics?: boolean;
   defaultRestSeconds: number;
   restTimerSoundEnabled: boolean;
   preventScreenLock: boolean;
@@ -291,6 +299,7 @@ export function startTemplateWorkout(
     id: createId("workout"),
     name: template.name,
     sourceTemplateId: template.id,
+    deload: phase(state, now)?.deload,
     status: "active",
     startedAt: now,
     endedAt: null,
@@ -300,12 +309,50 @@ export function startTemplateWorkout(
     currentExerciseIndex: 0,
     exercises: template.exercises.map((exercise) => {
       const suggestion = templateExercisePrescription(state, exercise, now);
-      return templateExerciseToWorkoutExercise(
-        exercise,
+      const profile = state.exercises.find((e) => e.id === exercise.exerciseId);
+      const block = phase(state, now);
+      const plan = suggestion.prescription;
+      if (plan.nominalWeight) {
+        const raw = block?.deload
+          ? (exercise.targetWeight ?? plan.nominalWeight)
+          : plan.nominalWeight;
+        let weight = machine(raw, profile);
+        const prior = previousCompletedExercise(
+          state,
+          exercise.exerciseId,
+          now,
+        );
+        const last = prior && commonCompletedWorkingWeight(prior);
+        if (last && plan.kind === "increase" && weight <= last)
+          weight = machine(last, profile, 1);
+        if (last && plan.kind === "reduce" && weight >= last)
+          weight = machine(last, profile, -1);
+        plan.nominalWeight = block?.deload
+          ? machine(raw * 0.85, profile)
+          : weight;
+        if (plan.nominalWeight !== raw)
+          plan.detail += " Adjusted to " + plan.nominalWeight + " kg.";
+      }
+      if (block)
+        plan.title = block.deload
+          ? "Deload · half sets"
+          : "Week " + block.week + " · RIR " + block.rir;
+      const planned = templateExerciseToWorkoutExercise(
+        block
+          ? {
+              ...exercise,
+              targetRir: block.rir,
+              setCount: block.deload
+                ? Math.ceil(exercise.setCount / 2)
+                : exercise.setCount,
+            }
+          : exercise,
         suggestion.reps,
         suggestion.prescription.nominalWeight,
         suggestion.prescription,
       );
+      if (block) for (const set of planned.sets) set.blockTarget = block.rir;
+      return planned;
     }),
   };
 }
@@ -510,6 +557,7 @@ function recentExerciseAttempts(
     .filter(
       (workout) =>
         workout.status === "completed" &&
+        !workout.deload &&
         (workout.endedAt ?? workout.startedAt) < before,
     )
     .flatMap((workout) =>
@@ -580,14 +628,14 @@ function templateExercisePrescription(
   }
 
   const previous = attempts[1]?.exercise;
-  const recommendation = progressionRecommendation(latest.exercise, previous);
-  const sourceDate =
-    latest.workout.endedAt ?? latest.workout.startedAt;
+  const recommendation = progressionRecommendation(
+    latest.exercise,
+    previous,
+    state.exercises.find((e) => e.id === template.exerciseId),
+  );
+  const sourceDate = latest.workout.endedAt ?? latest.workout.startedAt;
 
-  if (
-    recommendation.kind === "increase" ||
-    recommendation.kind === "reduce"
-  ) {
+  if (recommendation.kind === "increase" || recommendation.kind === "reduce") {
     const direction = recommendation.kind === "increase" ? "up" : "down";
     return {
       reps: defaultReps,
@@ -634,7 +682,8 @@ function templateExercisePrescription(
     ),
   );
   const progressed = reps.some(
-    (target, index) => target > clampRepTarget(latestSets[index]?.actualReps ?? 0, template),
+    (target, index) =>
+      target > clampRepTarget(latestSets[index]?.actualReps ?? 0, template),
   );
 
   return {
@@ -645,7 +694,9 @@ function templateExercisePrescription(
       sourceDate,
       nominalWeight:
         workingWeight !== undefined ? workingWeight : template.targetWeight,
-      title: progressed ? "Build one rep per successful set" : "Repeat the target",
+      title: progressed
+        ? "Build one rep per successful set"
+        : "Repeat the target",
       detail: progressed
         ? "Sets that met the target RIR advance by one rep; other sets repeat their last result."
         : "The last result did not earn additional reps, so repeat it within the template range.",
@@ -656,6 +707,7 @@ function templateExercisePrescription(
 export function progressionRecommendation(
   exercise: WorkoutExercise,
   previousExercise?: WorkoutExercise,
+  profile?: Exercise,
 ): ProgressionRecommendation {
   const sets = completedSets(exercise);
 
@@ -710,7 +762,17 @@ export function progressionRecommendation(
         detail: "Add external load or choose a harder variation next time.",
       };
     }
-    const nextWeight = suggestedIncreasedWeight(workingWeight);
+    const desired = suggestedIncreasedWeight(workingWeight);
+    let nextWeight = machine(desired, profile);
+    if ((nextWeight - workingWeight) * 1 <= 0)
+      nextWeight = machine(workingWeight, profile, 1);
+    if (nextWeight === workingWeight)
+      return {
+        kind: "hold",
+        nextWeight,
+        title: "Equipment limit",
+        detail: "Choose a different machine or adjust the rep range.",
+      };
     return {
       kind: "increase",
       nextWeight,
@@ -727,7 +789,17 @@ export function progressionRecommendation(
     workingWeight !== null &&
     workingWeight > 0
   ) {
-    const nextWeight = suggestedReducedWeight(workingWeight);
+    const desired = suggestedReducedWeight(workingWeight);
+    let nextWeight = machine(desired, profile);
+    if ((nextWeight - workingWeight) * -1 <= 0)
+      nextWeight = machine(workingWeight, profile, -1);
+    if (nextWeight === workingWeight)
+      return {
+        kind: "hold",
+        nextWeight,
+        title: "Equipment limit",
+        detail: "Choose a different machine or adjust the rep range.",
+      };
     return {
       kind: "reduce",
       nextWeight,
@@ -741,7 +813,8 @@ export function progressionRecommendation(
       kind: "hold",
       nextWeight: workingWeight,
       title: "Repeat this weight once",
-      detail: "The range was missed at high effort; one session can be a bad day.",
+      detail:
+        "The range was missed at high effort; one session can be a bad day.",
     };
   }
 
@@ -767,12 +840,10 @@ export function previousCompletedExercise(
     .filter(
       (workout) =>
         workout.status === "completed" &&
+        !workout.deload &&
         (workout.endedAt ?? workout.startedAt) < before,
     )
-    .sort(
-      (a, b) =>
-        (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt),
-    )
+    .sort((a, b) => (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt))
     .flatMap((workout) => workout.exercises)
     .find(
       (exercise) =>
@@ -943,17 +1014,16 @@ export function parseAppStateBackup(contents: string): AppState {
     throw new Error("This backup is incomplete or damaged.");
   }
 
-  return loadCurrentState(candidate);
+  const data = loadCurrentState(candidate);
+  validateState(data);
+  return data;
 }
 
 type StoredWorkoutSet = Omit<WorkoutSet, "prescribedReps"> & {
   prescribedReps?: number;
 };
 
-type StoredWorkoutExercise = Omit<
-  WorkoutExercise,
-  "prescription" | "sets"
-> & {
+type StoredWorkoutExercise = Omit<WorkoutExercise, "prescription" | "sets"> & {
   prescription?: WorkoutPrescription | null;
   incrementKg?: number;
   sets: StoredWorkoutSet[];
@@ -995,7 +1065,8 @@ function normalizeWorkoutSet(set: StoredWorkoutSet): WorkoutSet {
       set.prescribedRepMin,
       Math.min(set.prescribedRepMax, suggestedReps),
     ),
-    prescribedRir: normalizeTargetRir(set.prescribedRir),
+    ...(set.blockTarget !== undefined ? { blockTarget: set.blockTarget } : {}),
+    prescribedRir: set.blockTarget ?? normalizeTargetRir(set.prescribedRir),
     prescribedWeight: set.prescribedWeight,
     actualReps: set.actualReps,
     actualWeight: set.actualWeight,
@@ -1009,6 +1080,8 @@ function normalizeWorkoutExercise(
   exercise: StoredWorkoutExercise,
 ): WorkoutExercise {
   return {
+    ...(exercise.partner ? { partner: exercise.partner } : {}),
+    ...(exercise.warmups ? { warmups: exercise.warmups } : {}),
     id: exercise.id,
     exerciseId: exercise.exerciseId,
     name: exercise.name,
@@ -1065,4 +1138,64 @@ export function loadCurrentState(value: unknown): AppState {
       ...(candidate.preferences ?? {}),
     },
   };
+}
+
+export function validateState(data: AppState) {
+  const invalid = () => {
+    throw Error("This backup contains damaged workout data.");
+  };
+  const named = (x: { id: string; name: string }) =>
+    typeof x?.id === "string" && typeof x.name === "string";
+  for (const e of data.exercises) {
+    if (
+      !named(e) ||
+      [e.muscle, e.equipment, e.note].some(
+        (x) => x != null && typeof x !== "string",
+      )
+    )
+      invalid();
+  }
+  for (const t of data.templates) {
+    if (
+      !named(t) ||
+      t.exercises.some(
+        (e) => !named(e) || !Number.isSafeInteger(e.setCount) || e.setCount < 1,
+      )
+    )
+      invalid();
+  }
+  if (data.workouts.filter((w) => w.status === "active").length > 1) invalid();
+  for (const w of data.workouts) {
+    if (
+      !named(w) ||
+      !Number.isFinite(w.startedAt) ||
+      !["active", "completed", "discarded"].includes(w.status)
+    )
+      invalid();
+    for (const e of w.exercises) {
+      if (
+        !named(e) ||
+        !Array.isArray(e.sets) ||
+        (e.warmups !== undefined && !Array.isArray(e.warmups))
+      )
+        invalid();
+      for (const s of e.sets)
+        if (
+          typeof s.id !== "string" ||
+          !Number.isFinite(s.actualReps) ||
+          (s.actualWeight !== null && !Number.isFinite(s.actualWeight)) ||
+          typeof s.completed !== "boolean"
+        )
+          invalid();
+    }
+  }
+  const { block, targets, goal } = data.preferences;
+  if (
+    block &&
+    (typeof block.weeks !== "string" || typeof block.start !== "string")
+  )
+    invalid();
+  if (goal !== undefined && !Number.isFinite(goal)) invalid();
+  if (targets && Object.values(targets).some((n) => !Number.isFinite(n)))
+    invalid();
 }

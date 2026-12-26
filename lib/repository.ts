@@ -1,4 +1,9 @@
-import { AppState, EMPTY_STATE, loadCurrentState } from "./workout";
+import {
+  AppState,
+  EMPTY_STATE,
+  validateState,
+  loadCurrentState,
+} from "./workout";
 
 const DATABASE_NAME = "workout-tracker";
 const DATABASE_VERSION = 1;
@@ -6,14 +11,9 @@ const STORE_NAME = "app-state";
 const STATE_KEY = "current";
 
 export type StoragePersistenceStatus =
-  | "persistent"
-  | "best-effort"
-  | "unsupported";
+  "persistent" | "best-effort" | "unsupported";
 
-type PersistenceStorageManager = Pick<
-  StorageManager,
-  "persisted" | "persist"
->;
+type PersistenceStorageManager = Pick<StorageManager, "persisted" | "persist">;
 
 function browserStorageManager(): PersistenceStorageManager | undefined {
   if (typeof navigator === "undefined" || !navigator.storage) return undefined;
@@ -56,13 +56,28 @@ function openDatabase(): Promise<IDBDatabase> {
 }
 
 export async function loadAppState(): Promise<AppState> {
-  if (typeof indexedDB === "undefined") return structuredClone(EMPTY_STATE);
+  if (typeof indexedDB === "undefined") throw Error("Storage unavailable");
   const database = await openDatabase();
   try {
     return await new Promise((resolve, reject) => {
       const transaction = database.transaction(STORE_NAME, "readonly");
       const request = transaction.objectStore(STORE_NAME).get(STATE_KEY);
-      request.onsuccess = () => resolve(loadCurrentState(request.result));
+      request.onsuccess = () => {
+        const data = request.result;
+        if (data === undefined) return resolve(structuredClone(EMPTY_STATE));
+        if (
+          ![2, 3].includes(data?.schemaVersion) ||
+          ![data.workouts, data.exercises, data.templates].every(Array.isArray)
+        )
+          return reject(Error("Unsupported storage"));
+        try {
+          const state = loadCurrentState(data);
+          validateState(state);
+          resolve(state);
+        } catch (error) {
+          reject(error);
+        }
+      };
       request.onerror = () => reject(request.error);
     });
   } finally {
@@ -70,7 +85,13 @@ export async function loadAppState(): Promise<AppState> {
   }
 }
 
-export async function saveAppState(state: AppState): Promise<void> {
+let queue = Promise.resolve();
+export function saveAppState(state: AppState) {
+  const write = queue.then(() => persist(state));
+  queue = write.catch(() => undefined);
+  return write;
+}
+async function persist(state: AppState): Promise<void> {
   const database = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {

@@ -1,0 +1,130 @@
+.coach {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.coach details,
+.coach label,
+.coach form,
+.coach fieldset,
+.coach > * {
+  min-width: 0;
+}
+.coach summary,
+.coach h3 {
+  font-weight: 750;
+  cursor: pointer;
+}
+.coach summary {
+  padding: 5px 0;
+}
+.coach summary::marker {
+  color: var(--blue);
+}
+.coach small,
+.coach label,
+.summary small {
+  font-size: 0.83rem;
+  color: var(--muted);
+}
+.coach label {
+  display: block;
+  font-weight: 600;
+  margin: 10px 0;
+}
+.coach :is(input:not([type="checkbox"]), select) {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  margin-top: 5px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px;
+  font-size: 16px;
+  color: var(--text);
+}
+.coach input[type="checkbox"] {
+  accent-color: var(--blue);
+  width: 20px;
+  height: 20px;
+  vertical-align: middle;
+}
+.coach button:not(.primary-button) {
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--blue-soft);
+  color: var(--blue-dark);
+  font-weight: 700;
+  min-height: 42px;
+}
+.coach button[aria-pressed="true"],
+.days .trained,
+.coach .days button.trained {
+  background: var(--blue);
+  color: white;
+}
+.coach .days button[aria-pressed="true"] {
+  outline: 2px solid var(--text);
+}
+.fields {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  text-align: center;
+}
+.days span,
+.coach .days button:not(.primary-button) {
+  border-radius: 10px;
+  padding: 7px 0;
+  font-weight: 650;
+  font-size: 0.86rem;
+}
+.coach .days button:disabled {
+  background: var(--surface-muted);
+  color: var(--muted);
+  opacity: 1;
+}
+.gauge {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr auto;
+  gap: 12px;
+  align-items: center;
+  font-size: 0.85rem;
+}
+.gauge progress {
+  width: 100%;
+  height: 12px;
+  accent-color: var(--blue);
+}
+.summary p {
+  color: var(--green);
+  font-weight: 700;
+}
+.completion-card {
+  max-height: 88dvh;
+  overflow-y: auto;
+}
+details.coach:not([open]) {
+  display: block;
+}
+details.coach[open] > summary {
+  margin-bottom: 10px;
+}
+.coach .primary-button {
+  white-space: normal;
+  height: auto;
+  min-height: 48px;
+}

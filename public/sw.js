@@ -1,4 +1,4 @@
-const CACHE_NAME = "workout-tracker-v1";
+const CACHE_NAME = "workout-tracker-v2";
 const APP_ROOT = self.registration.scope;
 const APP_SHELL = [
   APP_ROOT,
@@ -8,7 +8,14 @@ const APP_SHELL = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)),
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await cache.addAll(APP_SHELL);
+      const html = await (await cache.match(APP_ROOT)).text();
+      const assets = [...html.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)]
+        .map((match) => new URL(match[1], APP_ROOT))
+        .filter((url) => url.origin === self.location.origin);
+      await cache.addAll(assets);
+    }),
   );
   self.skipWaiting();
 });
@@ -20,7 +27,9 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME)
+            .filter(
+              (key) => key.startsWith("workout-tracker-") && key !== CACHE_NAME,
+            )
             .map((key) => caches.delete(key)),
         ),
       )
@@ -31,7 +40,8 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin) return;
+  if (event.request.cache === "no-store" || url.origin !== self.location.origin)
+    return;
 
   if (event.request.mode === "navigate") {
     event.respondWith(
@@ -47,18 +57,20 @@ self.addEventListener("fetch", (event) => {
   }
 
   event.respondWith(
-    caches.match(event.request).then(
-      (cached) =>
-        cached ||
-        fetch(event.request).then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches
-              .open(CACHE_NAME)
-              .then((cache) => cache.put(event.request, copy));
-          }
-          return response;
-        }),
-    ),
+    caches
+      .match(event.request, { ignoreVary: url.pathname.includes("/assets/") })
+      .then(
+        (cached) =>
+          cached ||
+          fetch(event.request).then((response) => {
+            if (response.ok) {
+              const copy = response.clone();
+              caches
+                .open(CACHE_NAME)
+                .then((cache) => cache.put(event.request, copy));
+            }
+            return response;
+          }),
+      ),
   );
 });
