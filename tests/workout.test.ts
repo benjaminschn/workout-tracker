@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  additionalSet,
   AppState,
   elapsedWorkoutMs,
   exerciseHistory,
@@ -792,6 +793,9 @@ test("training block applies a lighter week and retains active tools after backu
   const w = startTemplateWorkout(template(), data, now);
   assert.equal(w.exercises[0].sets.length, 2);
   assert.equal(w.exercises[0].sets[0].prescribedWeight, 42.5);
+  const sets = w.exercises[0].sets;
+  sets.push(additionalSet(sets[0]));
+  assert.equal(sets.at(-1)?.blockTarget, 4);
   w.exercises[0].warmups = [{ weight: 20, reps: 5, done: true }];
   data.workouts = [w];
   assert.deepEqual(parseAppStateBackup(exportJson(data)).workouts[0], w);
@@ -817,4 +821,51 @@ test("damaged workout data cannot replace a backup", () => {
   const broken = JSON.parse(exportJson(data));
   broken.workouts[0].exercises[0].sets[0].actualReps = "broken";
   assert.throws(() => parseAppStateBackup(JSON.stringify(broken)), /damaged/);
+});
+
+test("equipment limits never reverse the requested direction", () => {
+  const profile = { ...rack, equipment: "5,10,20" };
+  assert.equal(machine(40, profile, 1), 40);
+  assert.equal(machine(3, profile, -1), 3);
+  const lift = exercise({
+    sets: ["a", "b", "c"].map((id) =>
+      set({ id, actualWeight: 40, actualReps: 12 }),
+    ),
+  });
+  const decision = progressionRecommendation(lift, undefined, profile);
+  assert.equal(decision.kind, "hold");
+  assert.equal(decision.nextWeight, 40);
+  const data = state([workout({ exercises: [lift] })]);
+  data.exercises = [profile];
+  assert.equal(
+    startTemplateWorkout(template(), data).exercises[0].sets[0]
+      .prescribedWeight,
+    40,
+  );
+});
+
+test("backup rejects damaged nested arrays and invalid warm-ups before migration", () => {
+  const backup = () =>
+    JSON.parse(
+      exportJson(
+        state([workout({ status: "active", exercises: [exercise()] })]),
+      ),
+    );
+  for (const entry of [
+    null,
+    {},
+    { weight: "20", reps: 5, done: true },
+    { weight: 20, reps: -2, done: false },
+    { weight: 20, reps: 5, done: 1 },
+  ]) {
+    const data = backup();
+    data.workouts[0].exercises[0].warmups = [entry];
+    assert.throws(() => parseAppStateBackup(JSON.stringify(data)), /damaged/);
+  }
+  for (const field of ["sets", "exercises"]) {
+    const data = backup();
+    const w = data.workouts[0];
+    delete (field === "sets" ? w.exercises[0] : w)[field];
+    assert.throws(() => parseAppStateBackup(JSON.stringify(data)), /damaged/);
+  }
 });

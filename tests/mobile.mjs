@@ -57,12 +57,23 @@ try {
   await page.route(remote, async (route) => {
     const req = route.request();
     if (req.method() === "PUT") {
+      if (data) {
+        assert.equal(req.headers()["if-match"], '"saved"');
+        return route.fulfill({
+          status: 412,
+          headers: { "access-control-allow-origin": "*" },
+        });
+      }
       assert.equal(req.headers()["if-none-match"], "*");
       data = req.postData();
     }
     await route.fulfill({
       status: data ? 200 : 404,
-      headers: { "access-control-allow-origin": "*" },
+      headers: {
+        "access-control-allow-origin": "*",
+        "access-control-expose-headers": "ETag",
+        etag: data ? '"saved"' : '"error-page"',
+      },
       body: data ?? "",
     });
   });
@@ -72,6 +83,9 @@ try {
   await tap("Upload");
   await page.getByText("Snapshot uploaded.").waitFor();
   assert.equal(JSON.parse(data).workouts.length, 1);
+  page.once("dialog", (d) => d.accept());
+  await tap("Upload");
+  await page.getByText(/Sync failed/).waitFor();
   const dialog = page.waitForEvent("dialog");
   await tap("Download");
   await (await dialog).dismiss();

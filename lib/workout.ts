@@ -210,6 +210,18 @@ export function createWorkoutSet(
   };
 }
 
+export function additionalSet(first?: WorkoutSet): WorkoutSet {
+  const set = createWorkoutSet(
+    first?.prescribedRepMin,
+    first?.prescribedRepMax,
+    first?.prescribedRir,
+    first?.prescribedWeight,
+    first?.prescribedReps,
+  );
+  if (first?.blockTarget !== undefined) set.blockTarget = first.blockTarget;
+  return set;
+}
+
 function templateExerciseToWorkoutExercise(
   exercise: Pick<
     TemplateExercise,
@@ -316,20 +328,12 @@ export function startTemplateWorkout(
         const raw = block?.deload
           ? (exercise.targetWeight ?? plan.nominalWeight)
           : plan.nominalWeight;
-        let weight = machine(raw, profile);
-        const prior = previousCompletedExercise(
-          state,
-          exercise.exerciseId,
-          now,
-        );
-        const last = prior && commonCompletedWorkingWeight(prior);
-        if (last && plan.kind === "increase" && weight <= last)
-          weight = machine(last, profile, 1);
-        if (last && plan.kind === "reduce" && weight >= last)
-          weight = machine(last, profile, -1);
-        plan.nominalWeight = block?.deload
-          ? machine(raw * 0.85, profile)
-          : weight;
+        // History already uses the actual working load or a directional step.
+        // Rounding it twice can reverse a hold at the equipment limit.
+        if (block?.deload)
+          plan.nominalWeight = Math.min(raw, machine(raw * 0.85, profile));
+        else if (plan.kind === "baseline")
+          plan.nominalWeight = machine(raw, profile);
         if (plan.nominalWeight !== raw)
           plan.detail += " Adjusted to " + plan.nominalWeight + " kg.";
       }
@@ -764,12 +768,12 @@ export function progressionRecommendation(
     }
     const desired = suggestedIncreasedWeight(workingWeight);
     let nextWeight = machine(desired, profile);
-    if ((nextWeight - workingWeight) * 1 <= 0)
+    if (nextWeight <= workingWeight)
       nextWeight = machine(workingWeight, profile, 1);
-    if (nextWeight === workingWeight)
+    if (nextWeight <= workingWeight)
       return {
         kind: "hold",
-        nextWeight,
+        nextWeight: workingWeight,
         title: "Equipment limit",
         detail: "Choose a different machine or adjust the rep range.",
       };
@@ -791,12 +795,12 @@ export function progressionRecommendation(
   ) {
     const desired = suggestedReducedWeight(workingWeight);
     let nextWeight = machine(desired, profile);
-    if ((nextWeight - workingWeight) * -1 <= 0)
+    if (nextWeight >= workingWeight)
       nextWeight = machine(workingWeight, profile, -1);
-    if (nextWeight === workingWeight)
+    if (nextWeight >= workingWeight)
       return {
         kind: "hold",
-        nextWeight,
+        nextWeight: workingWeight,
         title: "Equipment limit",
         detail: "Choose a different machine or adjust the rep range.",
       };
@@ -1014,6 +1018,52 @@ export function parseAppStateBackup(contents: string): AppState {
     throw new Error("This backup is incomplete or damaged.");
   }
 
+  return readStoredState(candidate);
+}
+
+// Inspect the original shape before the legacy migration fills missing arrays.
+export function readStoredState(candidate: Record<string, unknown>): AppState {
+  function damaged(): never {
+    throw Error("This backup contains damaged workout data.");
+  }
+  const children = (item: unknown, key: string): unknown[] => {
+    const value = (item as Record<string, unknown> | null)?.[key];
+    if (!Array.isArray(value)) damaged();
+    return value;
+  };
+  if (candidate.schemaVersion !== 2 && candidate.schemaVersion !== 3) damaged();
+  children(candidate, "exercises");
+  for (const t of children(candidate, "templates")) children(t, "exercises");
+  for (const w of children(candidate, "workouts")) {
+    for (const e of children(w, "exercises")) {
+      for (const set of children(e, "sets")) {
+        if (!set || typeof set !== "object") damaged();
+        if ("blockTarget" in set && set.blockTarget !== undefined) {
+          const n = set.blockTarget;
+          if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 5)
+            damaged();
+        }
+      }
+      if (
+        typeof e === "object" &&
+        e &&
+        "warmups" in e &&
+        e.warmups !== undefined
+      ) {
+        for (const a of children(e, "warmups")) {
+          const entry = a as { weight: number; reps: number; done: boolean };
+          if (
+            !Number.isFinite(entry?.weight) ||
+            entry.weight <= 0 ||
+            !Number.isSafeInteger(entry.reps) ||
+            entry.reps < 1 ||
+            typeof entry.done !== "boolean"
+          )
+            damaged();
+        }
+      }
+    }
+  }
   const data = loadCurrentState(candidate);
   validateState(data);
   return data;
@@ -1140,7 +1190,7 @@ export function loadCurrentState(value: unknown): AppState {
   };
 }
 
-export function validateState(data: AppState) {
+function validateState(data: AppState) {
   const invalid = () => {
     throw Error("This backup contains damaged workout data.");
   };

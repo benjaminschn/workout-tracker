@@ -1,9 +1,4 @@
-import {
-  AppState,
-  EMPTY_STATE,
-  validateState,
-  loadCurrentState,
-} from "./workout";
+import { AppState, EMPTY_STATE, readStoredState } from "./workout";
 
 const DATABASE_NAME = "workout-tracker";
 const DATABASE_VERSION = 1;
@@ -65,15 +60,8 @@ export async function loadAppState(): Promise<AppState> {
       request.onsuccess = () => {
         const data = request.result;
         if (data === undefined) return resolve(structuredClone(EMPTY_STATE));
-        if (
-          ![2, 3].includes(data?.schemaVersion) ||
-          ![data.workouts, data.exercises, data.templates].every(Array.isArray)
-        )
-          return reject(Error("Unsupported storage"));
         try {
-          const state = loadCurrentState(data);
-          validateState(state);
-          resolve(state);
+          resolve(readStoredState(data));
         } catch (error) {
           reject(error);
         }

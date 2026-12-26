@@ -1,7 +1,7 @@
 import { FormEvent } from "react";
 import {
   AppState,
-  createWorkoutSet,
+  additionalSet,
   elapsedWorkoutMs,
   formatDuration,
   formatLoggedRirLabel,
@@ -435,16 +435,7 @@ export function ActiveWorkoutView({
                   onClick={() =>
                     onUpdateExercise((exercise) => ({
                       ...exercise,
-                      sets: [
-                        ...exercise.sets,
-                        createWorkoutSet(
-                          exercise.sets[0]?.prescribedRepMin,
-                          exercise.sets[0]?.prescribedRepMax,
-                          exercise.sets[0]?.prescribedRir,
-                          exercise.sets[0]?.prescribedWeight,
-                          exercise.sets[0]?.prescribedReps,
-                        ),
-                      ],
+                      sets: [...exercise.sets, additionalSet(exercise.sets[0])],
                       completed: false,
                       progression: null,
                     }))

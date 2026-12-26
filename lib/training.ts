@@ -29,8 +29,8 @@ export function machine(weight: number, e?: Exercise, direction = 0) {
       ),
     );
   }
-  if (direction > 0) return steps.find((x) => x > weight) ?? steps.at(-1)!;
-  if (direction < 0) return steps.filter((x) => x < weight).at(-1) ?? steps[0];
+  if (direction > 0) return steps.find((x) => x > weight) ?? weight;
+  if (direction < 0) return steps.filter((x) => x < weight).at(-1) ?? weight;
   return steps.reduce((best, n) =>
     Math.abs(weight - n) < Math.abs(weight - best) ? n : best,
   );

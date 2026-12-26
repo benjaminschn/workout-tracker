@@ -402,7 +402,7 @@ export function Sync({
               return;
             }
             const tag = res.headers.get("etag");
-            if (remote && (!tag || tag.startsWith("W/")))
+            if (remote && (!tag || !/^"[^"]*"$/.test(tag)))
               return set("A strong ETag is required to replace a file.");
             if (
               !confirm(
@@ -415,7 +415,8 @@ export function Sync({
               )
             )
               return set("Cancelled.");
-            headers.set(remote ? "If-Match" : "If-None-Match", tag ?? "*");
+            if (remote && tag) headers.set("If-Match", tag);
+            else headers.set("If-None-Match", "*");
             headers.set("Content-Type", "application/json");
             const result = await fetch(url, {
               ...options,
